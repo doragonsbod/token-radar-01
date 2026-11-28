@@ -1,4 +1,4 @@
-// Token Radar, model radar-2, plain dashboard.
+// Token Radar, model radar-2.1, plain dashboard.
 //
 // Reads window.RADAR (written beside dashboard/ by main.ts) and renders
 // the ranked board, a filterable table, a per-protocol detail view with
@@ -53,7 +53,10 @@
     var maturity = m.maturity_floor + (Math.min(Math.max(age, 0), m.maturity_days) / m.maturity_days) * m.maturity_range;
     var chains = row.chains && row.chains.length ? row.chains.length : 1;
     var chainMult = 1 + Math.min((chains - 1) * m.chain_step, m.chain_max_bonus);
-    return Math.max(1, Math.round(row.tvl_usd * base * growthMult * maturity * chainMult));
+    var shrinkThreshold = m.shrink_threshold === undefined ? -20 : m.shrink_threshold;
+    var shrinkWeight = m.shrink_weight === undefined ? 0.5 : m.shrink_weight;
+    var shrinkMult = growth < shrinkThreshold ? 1 + ((growth - shrinkThreshold) / 100) * shrinkWeight : 1;
+    return Math.max(1, Math.round(row.tvl_usd * base * growthMult * maturity * chainMult * shrinkMult));
   }
   function sandboxChanged() {
     return state.base !== DATA.model.base_multiple || state.weight !== DATA.model.growth_weight;
@@ -146,7 +149,7 @@
 
   function header() {
     return el('header', { class: 'top' },
-      el('div', { class: 'brand' }, el('span', { class: 'mark' }), el('span', { class: 'brand-name', text: 'Token Radar · radar-2' })),
+      el('div', { class: 'brand' }, el('span', { class: 'mark' }), el('span', { class: 'brand-name', text: 'Token Radar · ' + DATA.model_version })),
       el('div', { class: 'top-meta' },
         el('span', { text: 'Snapshot ' + DATA.as_of }),
         el('span', { text: 'DefiLlama protocol index' }),
@@ -300,9 +303,9 @@
       el('h2', { text: 'How implied value is computed' }),
       el('p', { class: 'sub', text: 'Every row is scored by one function of the snapshot figures. No protocol name is special-cased, and no row is hand-picked.' }),
       el('div', { class: 'formula' },
-        'implied = round( tvl_usd x ' + m.base_multiple + ' x (1 + clamp(change_7d, ' + m.growth_floor + ', ' + m.growth_cap + ') / 100 x ' + m.growth_weight + ') x (' + m.maturity_floor + ' + min(age_days, ' + m.maturity_days + ') / ' + m.maturity_days + ' x ' + m.maturity_range + ') x (1 + min(chains - 1, 4) x ' + m.chain_step + ') )'
+        'implied = round( tvl_usd x ' + m.base_multiple + ' x (1 + clamp(change_7d, ' + m.growth_floor + ', ' + m.growth_cap + ') / 100 x ' + m.growth_weight + ') x (' + m.maturity_floor + ' + min(age_days, ' + m.maturity_days + ') / ' + m.maturity_days + ' x ' + m.maturity_range + ') x (1 + min(chains - 1, 4) x ' + m.chain_step + ') x shrink )'
       ),
-      el('p', { class: 'sub', text: 'TVL and seven-day growth come from the snapshot. Age is the time since the protocol was first listed, the best record of how long it has run with no token; an unlisted age uses ' + m.unknown_age_days + ' days. Chains count how widely usage is spread. The early radar is every pre-token protocol below the watchlist floor the watchlist rule would keep, and the live-token protocols are set aside with their market caps shown.' }),
+      el('p', { class: 'sub', text: 'TVL and seven-day growth come from the snapshot. Age is the time since the protocol was first listed, the best record of how long it has run with no token; an unlisted age uses ' + m.unknown_age_days + ' days. Chains count how widely usage is spread. A protocol shrinking faster than ' + (m.shrink_threshold === undefined ? -20 : m.shrink_threshold) + '% in a week is discounted further (shrink = 1 + (change_7d + 20) / 100 x ' + (m.shrink_weight === undefined ? 0.5 : m.shrink_weight) + '), because the TVL its value is built on is leaving. The early radar is every pre-token protocol below the watchlist floor the watchlist rule would keep, and the live-token protocols are set aside with their market caps shown.' }),
       el('div', { class: 'sandbox' },
         el('div', { class: 'field' }, el('label', { for: 'base', text: 'Base multiple' }), baseSlider, baseOut),
         el('div', { class: 'field' }, el('label', { for: 'weight', text: 'Growth weight' }), weightSlider, weightOut),
@@ -343,6 +346,7 @@
         el('div', null, el('span', { text: 'Growth multiplier' }), el('b', { class: 'num', text: String(row.growth_multiplier) })),
         el('div', null, el('span', { text: 'Maturity multiplier' }), el('b', { class: 'num', text: String(row.maturity_multiplier) })),
         el('div', null, el('span', { text: 'Chain multiplier' }), el('b', { class: 'num', text: String(row.chain_multiplier) })),
+        el('div', null, el('span', { text: 'Shrink multiplier' }), el('b', { class: 'num', text: String(row.shrink_multiplier === undefined ? 1 : row.shrink_multiplier) })),
         el('div', null, el('span', { text: 'Implied value' }), el('b', { class: 'num', text: fmtUsd(row.implied_value_usd) }))
       ),
       el('p', { class: 'sub', text: 'Model ' + DATA.model_version + ': the same function scores every protocol. The page recomputes this row as ' + fmtUsd(impliedOf(row, DATA.model)) + (boardValue !== null && impliedOf(row, DATA.model) === boardValue ? ', the same number board.json carries.' : '.') + ' This is an estimate, not a price, and the protocol records no token — it may still have one its record does not carry.' })

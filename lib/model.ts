@@ -1,4 +1,4 @@
-// Token Radar, model radar-2.
+// Token Radar, model radar-2.1.
 //
 // One sealed snapshot in, one ranked board out. The board ranks only
 // protocols that record no token, and it ranks them by an implied value
@@ -7,11 +7,17 @@
 //   implied = round( tvl_usd x baseMultiple
 //                    x growthMultiplier(change_7d)
 //                    x maturityMultiplier(age_days)
-//                    x chainMultiplier(chains) )
+//                    x chainMultiplier(chains)
+//                    x shrinkMultiplier(change_7d) )
 //
 //   growthMultiplier   = 1 + clamp(change_7d, -50, +150) / 100 x 0.6
 //   maturityMultiplier = 0.55 + min(age_days, 1460) / 1460 x 0.45
 //   chainMultiplier    = 1 + 0.03 x min(chains - 1, 4)
+//   shrinkMultiplier   = 1 below -20% seven-day growth, then
+//                        1 + (change_7d + 20) / 100 x 0.5, so a protocol
+//                        shrinking fast is discounted further: a -50%
+//                        week reads 0.85, not 1. A flat or growing
+//                        protocol is untouched by it.
 //
 // Why these four inputs: TVL is the protocol's size today; seven-day
 // growth is its momentum; age since first listing is the best record of
@@ -59,6 +65,8 @@ export interface ModelConstants {
   unknown_age_days: number;
   chain_step: number;
   chain_max_bonus: number;
+  shrink_threshold: number;
+  shrink_weight: number;
 }
 
 export const MODEL: ModelConstants = {
@@ -72,9 +80,11 @@ export const MODEL: ModelConstants = {
   unknown_age_days: 365,
   chain_step: 0.03,
   chain_max_bonus: 0.12,
+  shrink_threshold: -20,
+  shrink_weight: 0.5,
 };
 
-export const MODEL_VERSION = 'radar-2';
+export const MODEL_VERSION = 'radar-2.1';
 
 /** Live-token protocols shown apart from the ranking, by market cap. */
 export const LIVE_ROWS = 24;
@@ -106,6 +116,7 @@ export interface BoardRow {
     growth_multiplier: number;
     maturity_multiplier: number;
     chain_multiplier: number;
+    shrink_multiplier: number;
     age_days: number | null;
   };
   farm_steps: string[];
@@ -127,6 +138,7 @@ export interface RadarRow {
   growth_multiplier: number;
   maturity_multiplier: number;
   chain_multiplier: number;
+  shrink_multiplier: number;
   farm_steps: string[];
 }
 
@@ -181,7 +193,7 @@ export function impliedValue(
   protocol: SnapshotProtocol,
   asOf: string,
   model: ModelConstants,
-): { implied: number; growthPct: number; growthMult: number; maturityMult: number; chainMult: number; age: number | null } {
+): { implied: number; growthPct: number; growthMult: number; maturityMult: number; chainMult: number; shrinkMult: number; age: number | null } {
   const age = ageDays(asOf, protocol.listed_at);
   const rawGrowth = finite(protocol.change_7d, 0);
   const growthPct = Math.min(model.growth_cap, Math.max(model.growth_floor, rawGrowth));
@@ -192,9 +204,15 @@ export function impliedValue(
     (Math.min(Math.max(ageForModel, 0), model.maturity_days) / model.maturity_days) * model.maturity_range;
   const chainCount = Math.max(1, protocol.chains.length);
   const chainMult = 1 + Math.min((chainCount - 1) * model.chain_step, model.chain_max_bonus);
+  // A protocol shrinking faster than the threshold is discounted further:
+  // fast shrinkage means the TVL the value is built on is leaving, so the
+  // implied token value is less reliable than a flat or growing one.
+  // Continuous at the threshold: at exactly -20% the factor is 1.
+  const shrinkMult =
+    growthPct < model.shrink_threshold ? 1 + ((growthPct - model.shrink_threshold) / 100) * model.shrink_weight : 1;
   const base = protocol.tvl_usd * model.base_multiple;
-  const implied = Math.max(1, Math.round(base * growthMult * maturityMult * chainMult));
-  return { implied, growthPct, growthMult, maturityMult, chainMult, age };
+  const implied = Math.max(1, Math.round(base * growthMult * maturityMult * chainMult * shrinkMult));
+  return { implied, growthPct, growthMult, maturityMult, chainMult, shrinkMult, age };
 }
 
 /** A name ending in a release marker is a versioned pool of another protocol. */
@@ -274,6 +292,7 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
       growth_multiplier: round4(s.growthMult),
       maturity_multiplier: round4(s.maturityMult),
       chain_multiplier: round4(s.chainMult),
+      shrink_multiplier: round4(s.shrinkMult),
       age_days: s.age,
     },
     farm_steps: farmSteps(s.p, s.age).map(stepText),
@@ -434,6 +453,7 @@ export function radarRow(row: BoardRow): RadarRow {
     growth_multiplier: row.model.growth_multiplier,
     maturity_multiplier: row.model.maturity_multiplier,
     chain_multiplier: row.model.chain_multiplier,
+    shrink_multiplier: row.model.shrink_multiplier,
     farm_steps: row.farm_steps,
   };
 }
